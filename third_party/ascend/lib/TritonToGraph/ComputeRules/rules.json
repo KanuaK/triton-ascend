@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "select_u32", "group": "width", "widths": [64],
+      "inputs": {"p": "bool", "a": "u32", "b": "u32"},
+      "lhs": ["arith.select", "p", "a", "b"],
+      "rhs": ["arith.extui", ["arith.select", "p", ["arith.trunci", "a"], ["arith.trunci", "b"]]]
+    },
+    {
+      "id": "and_u32", "group": "width", "widths": [64],
+      "inputs": {"a": "u32", "b": "u32"},
+      "lhs": ["arith.andi", "a", "b"],
+      "rhs": ["arith.extui", ["arith.andi", ["arith.trunci", "a"], ["arith.trunci", "b"]]]
+    },
+    {
+      "id": "or_u32", "group": "width", "widths": [64],
+      "inputs": {"a": "u32", "b": "u32"},
+      "lhs": ["arith.ori", "a", "b"],
+      "rhs": ["arith.extui", ["arith.ori", ["arith.trunci", "a"], ["arith.trunci", "b"]]]
+    },
+    {
+      "id": "xor_u32", "group": "width", "widths": [64],
+      "inputs": {"a": "u32", "b": "u32"},
+      "lhs": ["arith.xori", "a", "b"],
+      "rhs": ["arith.extui", ["arith.xori", ["arith.trunci", "a"], ["arith.trunci", "b"]]]
+    },
+    {
+      "id": "mask_low", "group": "width", "widths": [64],
+      "inputs": {"x": "int", "m": "mask32"},
+      "lhs": ["arith.andi", "x", "m"],
+      "rhs": ["arith.extui", ["arith.andi", ["arith.trunci", "x"], ["arith.trunci", "m"]]]
+    },
+    {
+      "id": "signed_shift_u32", "group": "width", "widths": [64],
+      "inputs": {"x": "u32", "s": "shift32"},
+      "lhs": ["arith.shrsi", "x", "s"],
+      "rhs": ["arith.extui", ["arith.shrui", ["arith.trunci", "x"], ["arith.trunci", "s"]]]
+    },
+    {
+      "id": "unsigned_shift_u32", "group": "width", "widths": [64],
+      "inputs": {"x": "u32", "s": "shift32"},
+      "lhs": ["arith.shrui", "x", "s"],
+      "rhs": ["arith.extui", ["arith.shrui", ["arith.trunci", "x"], ["arith.trunci", "s"]]]
+    },
+    {
+      "id": "eq_u32", "group": "width", "widths": [64],
+      "inputs": {"x": "u32", "y": "u32"},
+      "lhs": ["eq", "x", "y"],
+      "rhs": ["eq", ["arith.trunci", "x"], ["arith.trunci", "y"]]
+    },
+    {
+      "id": "eq_scalar_limit", "group": "width", "widths": [64],
+      "inputs": {"x": "u32", "limit": "scalar"},
+      "lhs": ["eq", "x", ["tt.splat", "limit"]],
+      "rhs": ["arith.andi",
+              ["eq", ["arith.trunci", "x"], ["arith.trunci", ["tt.splat", "limit"]]],
+              ["tt.splat", ["ule", "limit", 4294967295]]]
+    },
+    {
+      "id": "dot_unary", "group": "dot", "widths": [32],
+      "inputs": {"x": "tensor"},
+      "lhs": ["chain", ["tt.trans", "x"]],
+      "rhs": ["tt.trans", ["chain", "x"]]
+    },
+    {
+      "id": "ignore_invalid_bins", "group": "count", "widths": [32],
+      "inputs": {"live": "bool", "index": "int"},
+      "lhs": ["arith.subi",
+              ["tt.histogram", ["arith.select", "live", "index", 0]],
+              ["arith.select", ["eq", ["tt.make_range"], 0],
+               ["tt.splat", ["sum", ["reshape?", ["arith.extui", ["arith.xori", "live", true]]]]], 0]],
+      "rhs": ["tt.histogram", ["arith.select", "live", "index", -1]]
+    },
+    {
+      "id": "permute_broadcast_add", "group": "optional", "widths": [32],
+      "inputs": {"a": "tensor", "b": "tensor"},
+      "lhs": ["tt.trans", ["arith.addi", ["tt.broadcast", "a"], ["tt.broadcast", "b"]]],
+      "rhs": ["arith.addi", ["tt.broadcast", ["tt.trans", "a"]], ["tt.broadcast", ["tt.trans", "b"]]]
+    },
+    {
+      "id": "enum_09c3519f9d6e1356", "group": "optional", "widths": [32, 64],
+      "origin": "enumerator:c02166b7b3b96e07cd76de7d65b01a6d9a51397995f9ffc9a1e1409873540bdc:09c3519f9d6e1356",
+      "inputs": {"x0": "bool", "x2": "int", "x1": "int", "x3": "int"},
+      "lhs": ["arith.select", "x0", ["arith.addi", "x2", "x1"], ["arith.addi", "x3", "x1"]],
+      "rhs": ["arith.addi", "x1", ["arith.select", "x0", "x2", "x3"]]
+    },
+    {
+      "id": "page_number", "group": "optional", "widths": [32],
+      "inputs": {"tile": "scalar", "lane": "int"},
+      "defined": ["lane"], "ranges": {"tile": [0, 67108863], "lane": [0, 31]},
+      "lhs": ["arith.divsi", ["arith.addi", ["tt.splat", ["arith.muli", "tile", 32]], "lane"], 128],
+      "rhs": ["tt.splat", ["arith.divsi", "tile", 4]]
+    },
+    {
+      "id": "page_offset", "group": "optional", "widths": [32],
+      "inputs": {"tile": "scalar", "lane": "int"},
+      "defined": ["lane"], "ranges": {"tile": [0, 67108863], "lane": [0, 31]},
+      "lhs": ["arith.remsi", ["arith.addi", ["tt.splat", ["arith.muli", "tile", 32]], "lane"], 128],
+      "rhs": ["arith.addi", ["tt.splat", ["arith.muli", ["arith.remsi", "tile", 4], 32]], "lane"]
+    }
+  ]
+}

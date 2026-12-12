@@ -91,7 +91,6 @@ struct ReservedGraphOptimizationRuleOptions {
 std::unique_ptr<GraphOptimizationRule> createReservedGraphOptimizationRule(
     ReservedGraphOptimizationRuleOptions options);
 
-std::unique_ptr<GraphOptimizationRule> createTransposePointwiseReorderRule();
 std::unique_ptr<GraphOptimizationRule> createLoadStoreTransposeRule();
 std::unique_ptr<GraphOptimizationRule>
 createStoreCoalescingRule(unsigned ubCapacityBytes,

@@ -1355,3 +1355,17 @@ def test_multibuffer_dictionary_order_does_not_change_compiler_hash(compiler_mod
     assert reordered.hash() == options.hash()
     mode["ub"] = 8
     assert dict(options.multibuffer_mode)["ub"] == 2
+
+
+def test_compute_rule_mask_cache_key(compiler_module):
+    options = compiler_module.NPUOptions
+    default = options(arch="Ascend910B1")
+    assert default.compute_rule_mask == 3
+    assert "compute_rule_mask" not in compiler_module._graph_optimize_kwargs(default)
+    for mask in [0, 1, 2, 4, 7]:
+        changed = options(arch="Ascend910B1", compute_rule_mask=mask)
+        assert compiler_module._graph_optimize_kwargs(changed)["compute_rule_mask"] == mask
+        assert default.hash() != changed.hash()
+    for mask in [-1, 8, True, 2.0]:
+        with pytest.raises(ValueError, match="compute_rule_mask"):
+            options(arch="Ascend910B1", compute_rule_mask=mask)

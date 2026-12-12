@@ -1,3 +1,15 @@
+# Regeneration is an offline authoring step. Do not require the proof
+# toolchain when compiling Triton or loading a wheel.
+set(rule_source "${CMAKE_CURRENT_SOURCE_DIR}/ComputeRules/rules.json")
+set(rule_table "${CMAKE_CURRENT_SOURCE_DIR}/ComputeRules/Rules.inc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${rule_source}" "${rule_table}")
+file(SHA256 "${rule_source}" rule_digest)
+file(STRINGS "${rule_table}" rule_header LIMIT_COUNT 2)
+if(NOT rule_header MATCHES "schema 1, source SHA256 ${rule_digest}")
+  message(FATAL_ERROR "Stale compute rules. Run third_party/ascend/tools/compile_graph_rules.py")
+endif()
+
 add_triton_library(TritonToGraph
   AliasAnalysis.cpp
   ControlFlowGraph.cpp
@@ -60,7 +72,8 @@ add_triton_library(TritonToGraph
   Rules/SelectedBlockScanBuild.cpp
   Rules/SelectedBlockScanMatch.cpp
   Rules/SelectedBlockScanRule.cpp
-  Rules/TransposePointwiseReorderRule.cpp
+  ComputeRules/ComputeRules.cpp
+  ComputeRules/ValueFacts.cpp
   Rules/StoreCoalescingRule.cpp
 
   DEPENDS
@@ -74,6 +87,7 @@ add_triton_library(TritonToGraph
   MLIRControlFlowDialect
   MLIRDialectUtils
   MLIRIR
+  MLIRInferIntRangeCommon
   MLIRFuncDialect
   MLIRLinalgDialect
   MLIRMemRefDialect

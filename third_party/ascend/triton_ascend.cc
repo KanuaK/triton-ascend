@@ -327,7 +327,8 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
          std::uint64_t reservedUBBytes, std::uint64_t mappingL0ACapacityBytes,
          std::uint64_t mappingL0BCapacityBytes,
          std::uint64_t mappingL0CCapacityBytes, std::uint64_t l0SafetyPercent,
-         std::uint64_t coreNum, bool compileOn91095) {
+         std::uint64_t coreNum, bool compileOn91095,
+         unsigned computeRuleMask) {
         if (ruleMask > std::numeric_limits<std::uint32_t>::max())
           throw py::value_error("rule_mask must fit in uint32_t");
         const auto graphRuleMask =
@@ -389,6 +390,7 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
         options.coreNum = static_cast<unsigned>(coreNum);
         options.compileMode = compileMode;
         options.compileOn91095 = compileOn91095;
+        options.computeRuleMask = computeRuleMask;
         pm.addPass(mlir::triton::cfg::createGraphOptimizePass(options));
       },
       py::arg("pm"),
@@ -404,7 +406,7 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
       py::arg("mapping_l0b_capacity_bytes") = 0,
       py::arg("mapping_l0c_capacity_bytes") = 0,
       py::arg("l0_safety_percent") = 80, py::arg("core_num") = 0,
-      py::arg("compile_on_910_95") = false);
+      py::arg("compile_on_910_95") = false, py::arg("compute_rule_mask") = 3);
 
   m.def("set_buffer_count", [](mlir::ModuleOp &module, const std::string &type,
                                int count) {

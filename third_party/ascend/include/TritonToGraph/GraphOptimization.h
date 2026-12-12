@@ -379,6 +379,7 @@ struct GraphOptimizationOptions {
   // second derived force flag so every consumer follows one mode contract.
   std::string compileMode = "simd_simt_template";
   bool compileOn91095 = false;
+  unsigned computeRuleMask = 3;
   IndependentAxisTensorizeRuleOptions independentAxisTensorize;
   PersistentTaskStripMiningRuleOptions persistentTaskStripMining;
   StoreCoalescingRuleOptions storeCoalescing;

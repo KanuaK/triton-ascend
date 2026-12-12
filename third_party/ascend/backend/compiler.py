@@ -369,6 +369,8 @@ def _graph_optimize_kwargs(opt):
         "l0_safety_percent": 80,
         "core_num": _graph_optimize_core_num(opt),
     }
+    if getattr(opt, "compute_rule_mask", 3) != 3:
+        kwargs["compute_rule_mask"] = opt.compute_rule_mask
     rule_mask = getattr(opt, "rule_mask", DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK)
     if rule_mask != DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK:
         kwargs["rule_mask"] = rule_mask
@@ -1530,6 +1532,7 @@ class NPUOptions:
     # GPUTarget.arch and never forwards a user-supplied compile option.
     arch: InitVar[str] = ""
     rule_mask: InitVar[int] = DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK
+    compute_rule_mask: int = 3
     # This becomes compiler metadata, so its name must also be valid for the
     # namedtuple constructed by CompiledKernel on Python 3.10.
     target_arch: str = field(init=False, repr=False)
@@ -1700,6 +1703,8 @@ class NPUOptions:
     use_bytecode: bool = field(default=False, init=False)
 
     def __post_init__(self, arch, rule_mask):
+        if type(self.compute_rule_mask) is not int or not 0 <= self.compute_rule_mask <= 7:
+            raise ValueError("compute_rule_mask must be an integer in [0, 7]")
         BatchRequest(1 if self.block_batching_factor == "auto" else self.block_batching_factor,
                      self.block_batching_axis)
         if self.block_batching_grid is not None:
