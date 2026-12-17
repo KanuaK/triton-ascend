@@ -317,6 +317,38 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
           pm.addPass(mlir::triton::createAddDynamicCVPipelinePass(opts));
         });
 
+  // Specialize uses, never the function type. The matching launch contract
+  // remains in kernel metadata and is checked again by the NPU launcher.
+  m.def("bind_compute_inputs",
+        [](mlir::ModuleOp module,
+           const std::vector<std::optional<int32_t>> &inputs) {
+          using namespace mlir;
+          triton::FuncOp entry;
+          for (auto func : module.getOps<triton::FuncOp>())
+            if (func.isPublic()) {
+              if (entry)
+                throw py::value_error("expected one compute entry point");
+              entry = func;
+            }
+          if (!entry || entry.isExternal() ||
+              entry.getNumArguments() != inputs.size())
+            throw py::value_error("compute launch ABI mismatch");
+          module.walk([&](triton::CallOp call) {
+            if (call.getCallee() == entry.getName())
+              throw py::value_error("compute entry must not have callers");
+          });
+          for (auto [i, value] : llvm::enumerate(inputs))
+            if (value && !entry.getArgument(i).getType().isSignlessInteger(32))
+              throw py::value_error("compute input must be i32");
+          auto builder = OpBuilder::atBlockBegin(&entry.getBody().front());
+          for (auto [i, value] : llvm::enumerate(inputs))
+            if (value) {
+              Value arg = entry.getArgument(i);
+              arg.replaceAllUsesWith(builder.create<arith::ConstantIntOp>(
+                  arg.getLoc(), *value, 32));
+            }
+        });
+
   m.def(
       "add_graph_optimize",
       [](mlir::PassManager &pm, std::uint64_t ruleMask,
@@ -328,7 +360,7 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
          std::uint64_t mappingL0BCapacityBytes,
          std::uint64_t mappingL0CCapacityBytes, std::uint64_t l0SafetyPercent,
          std::uint64_t coreNum, bool compileOn91095,
-         unsigned computeRuleMask) {
+         unsigned computeRuleMask, const std::array<int32_t, 3> &computeRuleGrid) {
         if (ruleMask > std::numeric_limits<std::uint32_t>::max())
           throw py::value_error("rule_mask must fit in uint32_t");
         const auto graphRuleMask =
@@ -391,6 +423,7 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
         options.compileMode = compileMode;
         options.compileOn91095 = compileOn91095;
         options.computeRuleMask = computeRuleMask;
+        options.computeRuleGrid = computeRuleGrid;
         pm.addPass(mlir::triton::cfg::createGraphOptimizePass(options));
       },
       py::arg("pm"),
@@ -406,7 +439,8 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
       py::arg("mapping_l0b_capacity_bytes") = 0,
       py::arg("mapping_l0c_capacity_bytes") = 0,
       py::arg("l0_safety_percent") = 80, py::arg("core_num") = 0,
-      py::arg("compile_on_910_95") = false, py::arg("compute_rule_mask") = 3);
+      py::arg("compile_on_910_95") = false, py::arg("compute_rule_mask") = 3,
+      py::arg("compute_rule_grid") = std::array<int32_t, 3>{});
 
   m.def("set_buffer_count", [](mlir::ModuleOp &module, const std::string &type,
                                int count) {

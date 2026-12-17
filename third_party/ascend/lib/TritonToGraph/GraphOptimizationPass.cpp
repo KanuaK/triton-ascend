@@ -144,6 +144,7 @@ public:
     this->compileMode = options.compileMode;
     this->compileOn91095 = options.compileOn91095;
     this->computeRuleMask = options.computeRuleMask;
+    computeRuleGrid = options.computeRuleGrid;
   }
 
   void getDependentDialects(DialectRegistry &registry) const override {
@@ -154,6 +155,7 @@ public:
   void runOnOperation() override;
 
 private:
+  std::array<int32_t, 3> computeRuleGrid{};
   LogicalResult getStableOptions(GraphOptimizationOptions &options);
   LogicalResult runStructuralCleanup();
 };
@@ -276,9 +278,10 @@ GraphOptimizePass::getStableOptions(GraphOptimizationOptions &options) {
   options.l0SafetyPercent = static_cast<unsigned>(cliL0SafetyPercent);
   options.coreNum = static_cast<unsigned>(cliCoreNum);
   options.compileMode = this->compileMode;
-  if (this->computeRuleMask > 7)
+  if (this->computeRuleMask > 15)
     return getOperation().emitError("unknown compute-rule-mask bits");
   options.computeRuleMask = this->computeRuleMask;
+  options.computeRuleGrid = computeRuleGrid;
   options.compileOn91095 = this->compileOn91095;
   options.independentAxisTensorize.enabledForCompileMode =
       *compileMode != triton::ascend::CompileMode::SimtOnly;

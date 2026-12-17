@@ -380,6 +380,8 @@ struct GraphOptimizationOptions {
   std::string compileMode = "simd_simt_template";
   bool compileOn91095 = false;
   unsigned computeRuleMask = 3;
+  // Zero means the launch does not certify any bound for that axis.
+  std::array<int32_t, 3> computeRuleGrid{};
   IndependentAxisTensorizeRuleOptions independentAxisTensorize;
   PersistentTaskStripMiningRuleOptions persistentTaskStripMining;
   StoreCoalescingRuleOptions storeCoalescing;

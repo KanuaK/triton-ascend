@@ -150,3 +150,37 @@ def test_enumerator_recertification():
     lhs.update(effect_kind=0, operand_hashes=["x", "pair"])
     with pytest.raises(ValueError, match="cycle"):
         candidate()
+
+
+@pytest.mark.parametrize("name,updates", [
+    ("bounded_remainder", {"magnitude_lt": {}}),
+    ("bounded_remainder", {"magnitude_lt": {"x": "x"}}),
+    ("bounded_remainder", {"ranges": {"x": [0, 10]}}),
+    ("pow2_divide", {"inputs": {"x": "int", "d": "positive"}}),
+    ("pow2_remainder", {"ranges": {}}),
+    ("low_digit", {"ranges": {"x": [-1, 2147483647]}}),
+    ("join_digits", {"inputs": {"x": "int", "d": "int"}}),
+    ("join_digits", {"widths": [64]}),
+    ("join_digits", {"group": "optional"}),
+])
+def test_coordinate_preconditions(name, updates):
+    with pytest.raises(ValueError):
+        publish(dict(RULES[name], **updates))
+
+
+def test_reversed_join_uses_existing_schema():
+    src = RULES["join_digits"]
+    op, high, low = src["lhs"]
+    table = publish(dict(src, id="reversed_join", lhs=[op, low, high]))
+    assert '"reversed_join", Group::Coordinate' in table
+
+
+def test_symbolic_signed_remainder_definition():
+    # Exercise the publisher against native SRem for every positive i8
+    # divisor and all dividends, including the most negative value.
+    z3 = compiler.z3
+    x, d = z3.BitVecs("x d", 8)
+    actual, defined = compiler.evaluate("arith.remsi", [(x, True), (d, True)], None)
+    solver = z3.SolverFor("QF_BV")
+    solver.add(d > 0, z3.Or(z3.Not(defined), actual != z3.SRem(x, d)))
+    assert solver.check() == z3.unsat

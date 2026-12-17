@@ -244,9 +244,14 @@ class NPULauncher(object):
         self.profile_scratch_size = int(getattr(metadata, "profile_scratch_size", 0) or 0)
         self.profile_scratch_align = int(getattr(metadata, "profile_scratch_align", 128) or 128)
         self.launch = wrap_handle_tensordesc(native, self.signature, bool(self.profile_scratch_size))
+        if getattr(metadata, "compute_rule_launch", None) is not None:
+            from .compute_rules import checked_launcher
+            self.launch = checked_launcher(self.launch, metadata.compute_rule_launch, self.signature, constants)
         self._so_launcher_path = None
 
     def _make_launcher_stub_path(self):
+        if getattr(self.metadata, "compute_rule_launch", None) is not None:
+            raise ValueError("cannot export a compute-specialized kernel without its launch checks")
         return export_launcher(self.launch_spec, self._argument_types, self._runtime_path, self.metadata.debug)
 
     @property

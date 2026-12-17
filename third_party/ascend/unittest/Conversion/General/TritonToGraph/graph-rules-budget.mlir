@@ -1,5 +1,5 @@
 // RUN: triton-opt %s -graph-optimize='rule-mask=0 compute-rule-mask=4 max-rewrites-per-function=1' --verify-each | FileCheck %s
-// RUN: not triton-opt %s -graph-optimize='compute-rule-mask=8' 2>&1 | FileCheck %s --check-prefix=INVALID
+// RUN: not triton-opt %s -graph-optimize='compute-rule-mask=16' 2>&1 | FileCheck %s --check-prefix=INVALID
 // INVALID: unknown compute-rule-mask bits
 
 // Only the first private pair may be factored under a budget of one.

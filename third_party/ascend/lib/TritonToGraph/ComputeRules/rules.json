@@ -98,6 +98,36 @@
       "defined": ["lane"], "ranges": {"tile": [0, 67108863], "lane": [0, 31]},
       "lhs": ["arith.remsi", ["arith.addi", ["tt.splat", ["arith.muli", "tile", 32]], "lane"], 128],
       "rhs": ["arith.addi", ["tt.splat", ["arith.muli", ["arith.remsi", "tile", 4], 32]], "lane"]
+    },
+    {
+      "id": "join_digits", "group": "coordinate", "widths": [32],
+      "inputs": {"x": "int", "d": "positive"},
+      "lhs": ["arith.addi", ["arith.muli", ["arith.divsi", "x", "d"], "d"], ["arith.remsi", "x", "d"]],
+      "rhs": "x"
+    },
+    {
+      "id": "bounded_remainder", "group": "coordinate", "widths": [32],
+      "inputs": {"x": "int", "d": "positive"}, "magnitude_lt": {"x": "d"},
+      "lhs": ["arith.remsi", "x", "d"],
+      "rhs": "x"
+    },
+    {
+      "id": "low_digit", "group": "coordinate", "widths": [32],
+      "inputs": {"x": "int", "d": "power2"}, "ranges": {"x": [0, 2147483647]},
+      "lhs": ["arith.subi", "x", ["arith.muli", ["arith.divsi", "x", "d"], "d"]],
+      "rhs": ["arith.andi", "x", ["arith.subi", "d", 1]]
+    },
+    {
+      "id": "pow2_divide", "group": "coordinate", "widths": [32],
+      "inputs": {"x": "int", "d": "power2"}, "ranges": {"x": [0, 2147483647]},
+      "lhs": ["arith.divsi", "x", "d"],
+      "rhs": ["arith.shrui", "x", ["log2", "d"]]
+    },
+    {
+      "id": "pow2_remainder", "group": "coordinate", "widths": [32],
+      "inputs": {"x": "int", "d": "power2"}, "ranges": {"x": [0, 2147483647]},
+      "lhs": ["arith.remsi", "x", "d"],
+      "rhs": ["arith.andi", "x", ["arith.subi", "d", 1]]
     }
   ]
 }

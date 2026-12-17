@@ -26,12 +26,12 @@ struct Node {
   StringRef op;
   unsigned width;
   int64_t data;
-  // Operations store child indices. An input stores its signed interval
-  // and flags for stable uses, a signed interval and definedness.
+  // Operations store child indices. Inputs use z for guards. x and y
+  // store signed bounds, or x names the positive bound's node.
   int x = -1, y = -1, z = -1;
 };
 
-enum class Group { Width = 1, Count = 2, Optional = 4, Dot = 8 };
+enum class Group { Width = 1, Count = 2, Optional = 4, Coordinate = 8, Dot = 16 };
 struct Rule {
   StringRef name;
   Group group;
@@ -69,7 +69,7 @@ std::optional<uint64_t> literal(Value value) {
   return {};
 }
 
-bool acceptsInput(const Node &node, Value value) {
+bool acceptsInput(const Node &node, Value value, ArrayRef<int32_t> grid) {
   if ((node.z & 1) && !hasStableUses(value))
     return false;
   if ((node.z & 4) &&
@@ -77,7 +77,7 @@ bool acceptsInput(const Node &node, Value value) {
           value.getDefiningOp()) &&
       !literal(value))
     return false;
-  if ((node.z & 2) && !fitsSignedInterval(value, node.x, node.y))
+  if ((node.z & 2) && !fitsSignedInterval(value, node.x, node.y, grid))
     return false;
   if (node.op == "$scalar")
     return isa<IntegerType>(value.getType());
@@ -91,6 +91,9 @@ bool acceptsInput(const Node &node, Value value) {
     if (auto ext = value.getDefiningOp<arith::ExtUIOp>())
       return getElementTypeOrSelf(ext.getIn()).isInteger(32);
   auto c = literal(value);
+  if (node.op == "$positive" || node.op == "$power2")
+    return c && *c > 0 && *c <= INT32_MAX &&
+           (node.op == "$positive" || llvm::isPowerOf2_64(*c));
   return c && *c <= (node.op == "$shift32" ? 31 : UINT32_MAX);
 }
 
@@ -150,8 +153,25 @@ struct Match {
   TransOp trans;
   HistogramOp histogram;
 
-  Match(const Rule &rule, Operation *root)
-      : rule(rule), root(root), values(rule.nodes.size()) {}
+  ArrayRef<int32_t> grid;
+
+  Match(const Rule &rule, Operation *root, ArrayRef<int32_t> grid = {})
+      : rule(rule), root(root), values(rule.nodes.size()), grid(grid) {}
+
+  // A bound may refer to an input visited later in the pattern.
+  bool checkRelations() const {
+    for (auto [id, node] : llvm::enumerate(rule.nodes)) {
+      if (!node.op.starts_with("$") || !(node.z & 8))
+        continue;
+      auto bound = literal(values[node.x]);
+      if (!bound || !*bound || *bound > INT32_MAX)
+        return false;
+      int32_t limit = static_cast<int32_t>(*bound) - 1;
+      if (!fitsSignedInterval(values[id], -limit, limit, grid))
+        return false;
+    }
+    return true;
+  }
 
   bool bind(unsigned id, Value value) {
     if (values[id])
@@ -163,7 +183,7 @@ struct Match {
       return false;
     values[id] = value;
     if (n.op.starts_with("$"))
-      return acceptsInput(n, value);
+      return acceptsInput(n, value, grid);
     if (n.op == "literal")
       return literal(value) == APInt(n.width, n.data).getZExtValue();
 
@@ -218,7 +238,8 @@ struct Match {
       return bind(n.x, a);
     Value b = op->getOperand(1);
     auto rhs = rule.nodes[n.y].op;
-    if ((rhs == "literal" || rhs == "$mask32") &&
+    if ((rhs == "literal" || rhs == "$mask32" || rhs == "$positive" ||
+         rhs == "$power2") &&
         (op->hasTrait<OpTrait::IsCommutative>() || n.op == "eq") &&
         !literal(b) && literal(a))
       std::swap(a, b);
@@ -298,6 +319,18 @@ struct Materializer {
     auto &n = match.rule.nodes[id];
     if (n.op == "literal")
       return slot = constant(withWidth(shape, n.width), n.data);
+    if (n.op == "arith.subi" && match.values[n.x] &&
+        match.rule.nodes[n.y].op == "literal") {
+      if (auto x = literal(match.values[n.x]))
+        return slot = constant(match.values[n.x].getType(),
+                               *x - match.rule.nodes[n.y].data);
+    }
+    if (n.op == "log2") {
+      auto divisor = literal(match.values[n.x]);
+      if (!divisor || !llvm::isPowerOf2_64(*divisor))
+        return {};
+      return slot = constant(shape, llvm::Log2_64(*divisor));
+    }
     if (n.op == "arith.trunci" && match.values[n.x])
       return slot = truncate(
                  match.values[n.x],
@@ -424,9 +457,17 @@ bool savesWork(const Match &match, ArrayRef<Operation *> created,
   for (unsigned i = 0; i <= match.rule.lhs; ++i)
     if (!match.rule.nodes[i].op.starts_with("$"))
       matched.insert(match.values[i].getDefiningOp());
-  int64_t balance = weight(root);
-  for (auto *op : created)
+  // A tie may still remove a dependency on a shared producer. Count only
+  // live nonconstant edges and require strict lexicographic progress.
+  auto edges = [](Operation *op) {
+    return llvm::count_if(op->getOperands(),
+                          [](Value v) { return !literal(v); });
+  };
+  int64_t balance = weight(root), dependencies = edges(root);
+  for (auto *op : created) {
     balance -= weight(op);
+    dependencies -= edges(op);
+  }
   llvm::SmallSetVector<Operation *, 16> removed;
   removed.insert(root);
   for (unsigned i = 0; i < removed.size(); ++i)
@@ -441,9 +482,11 @@ bool savesWork(const Match &match, ArrayRef<Operation *> created,
           return false;
         removed.insert(op);
         balance += weight(op);
+        dependencies += edges(op);
       }
     }
-  return balance > 0;
+  return balance > 0 || (balance == 0 && dependencies > 0 &&
+                         match.rule.group == Group::Coordinate);
 }
 
 LogicalResult commit(Match &m, RewriterBase &builder) {
@@ -459,14 +502,16 @@ LogicalResult commit(Match &m, RewriterBase &builder) {
   Value result = emitter.emit(m.rule.rhs, type);
   auto &created = emitter.created;
   if (!result || result.getType() != type ||
-      (m.rule.group == Group::Optional && !savesWork(m, created, result)) ||
+      ((m.rule.group == Group::Optional || m.rule.group == Group::Coordinate) &&
+       !savesWork(m, created, result)) ||
       llvm::any_of(created, [](Operation *op) { return failed(verify(op)); })) {
     for (Operation *op : llvm::reverse(created))
       builder.eraseOp(op);
     return failure();
   }
   SmallVector<Operation *> seeds;
-  if (m.rule.group == Group::Count || m.rule.group == Group::Optional)
+  if (m.rule.group == Group::Count || m.rule.group == Group::Optional ||
+      m.rule.group == Group::Coordinate)
     for (Value operand : m.root->getOperands())
       if (Operation *producer = operand.getDefiningOp())
         seeds.push_back(producer);
@@ -598,12 +643,14 @@ createComputeRule(GraphOptimizationRuleId id) {
 LogicalResult applyComputeRules(ModuleOp module,
                                 const GraphOptimizationOptions &options) {
   unsigned mask = options.computeRuleMask;
+  constexpr unsigned optionalGroups = static_cast<unsigned>(Group::Optional) |
+                                      static_cast<unsigned>(Group::Coordinate);
   if (!options.compileOn91095)
-    mask &= static_cast<unsigned>(Group::Optional);
+    mask &= optionalGroups;
   if (!mask)
     return success();
   RuleTimer timer("local");
-  unsigned optional = mask & static_cast<unsigned>(Group::Optional);
+  unsigned optional = mask & optionalGroups;
   mask &= ~optional;
   SmallVector<Operation *> roots;
   module.walk([&](Operation *op) {
@@ -628,7 +675,9 @@ LogicalResult applyComputeRules(ModuleOp module,
       unsigned remaining = options.maxRewritesPerFunction;
       unsigned attempts = 0;
       IRRewriter builder(module.getContext());
-      func.walk<WalkOrder::PostOrder>([&](Operation *op) -> WalkResult {
+      // Preserve quotient/remainder pairs until their consumers have had
+      // a chance to reconstruct the original index. Share the same budget.
+      auto visit = [&](Operation *op, bool reductions) -> WalkResult {
         if (!remaining || attempts >= 4096) {
           if (reporting())
             llvm::errs() << "[compute-rule] budget exhausted\n";
@@ -637,17 +686,28 @@ LogicalResult applyComputeRules(ModuleOp module,
         for (const Rule &rule : rules) {
           if (!candidate(rule, op, optional))
             continue;
+          const Node &root = rule.nodes[rule.lhs];
+          bool reduce = rule.group == Group::Coordinate &&
+                        (root.op == "arith.divsi" || root.op == "arith.remsi");
+          if (reduce != reductions)
+            continue;
           ++attempts;
-          Match match(rule, op);
+          Match match(rule, op, options.computeRuleGrid);
           // Match and commit are adjacent. No plan survives an IR change.
           if (match.bind(rule.lhs, op->getResult(0)) &&
-              succeeded(commit(match, builder))) {
+              match.checkRelations() && succeeded(commit(match, builder))) {
             --remaining;
             break;
           }
         }
         return WalkResult::advance();
-      });
+      };
+      if (func.walk<WalkOrder::PostOrder>(
+              [&](Operation *op) { return visit(op, false); }).wasInterrupted())
+        continue;
+      if (optional & static_cast<unsigned>(Group::Coordinate))
+        func.walk<WalkOrder::PostOrder>(
+            [&](Operation *op) { return visit(op, true); });
     }
   }
   return success();

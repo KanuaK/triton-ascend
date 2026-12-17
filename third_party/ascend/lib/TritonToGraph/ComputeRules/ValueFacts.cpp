@@ -3,6 +3,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/Utils/InferIntRangeCommon.h"
@@ -88,7 +89,7 @@ bool stable(Value v, llvm::DenseSet<Value> &seen, unsigned depth) {
     // Subsequent radix rounds derive their predicate from prior totals.
     // Only look through a closed, deterministic integer combine region.
     return isWrappingSum(op) && stable(op->getOperand(0), seen, depth + 1);
-  } else if (!isa<AddPtrOp, SplatOp, ExpandDimsOp, BroadcastOp, ReshapeOp,
+  } else if (!isa<AddPtrOp, SplatOp, ExpandDimsOp, BroadcastOp, ReshapeOp, math::AbsIOp,
                   HistogramOp>(op) &&
              op->getName().getDialectNamespace() != "arith") {
     return false;
@@ -102,6 +103,9 @@ bool stable(Value v, llvm::DenseSet<Value> &seen, unsigned depth) {
 // Facts on entered iterations of a signed scf.for. Check the last increment
 // in a wider type. A positive step alone does not exclude wrapping.
 struct Ranges {
+  explicit Ranges(ArrayRef<int32_t> grid) : grid(grid) {}
+
+  ArrayRef<int32_t> grid;
   DenseMap<Value, ConstantIntRanges> memo;
   unsigned visits = 0;
 
@@ -136,16 +140,27 @@ struct Ranges {
       return ConstantIntRanges::fromSigned(lower, last.trunc(32));
     }
     Operation *op = value.getDefiningOp();
-    if (isa<GetProgramIdOp>(op))
-      return ConstantIntRanges::fromSigned(APInt(32, 0),
-                                           APInt::getSignedMaxValue(32));
+    if (auto pid = dyn_cast<GetProgramIdOp>(op)) {
+      unsigned axis = static_cast<unsigned>(pid.getAxis());
+      APInt max = axis < grid.size() && grid[axis] > 0
+                      ? APInt(32, grid[axis] - 1)
+                      : APInt::getSignedMaxValue(32);
+      return ConstantIntRanges::fromSigned(APInt(32, 0), max);
+    }
+    if (isa<math::AbsIOp>(op)) {
+      auto in = lookup(op->getOperand(0), depth);
+      if (in.smin().isMinSignedValue())
+        return unknown;
+      return ConstantIntRanges::fromSigned(
+          APInt(32, 0), llvm::APIntOps::smax(-in.smin(), in.smax()));
+    }
     if (auto range = dyn_cast<MakeRangeOp>(op))
       return ConstantIntRanges::fromSigned(range.getStartAttr().getValue(),
                                            range.getEndAttr().getValue() - 1);
     if (isa<SplatOp, ExpandDimsOp, BroadcastOp>(op))
       return lookup(op->getOperand(0), depth);
     if (!isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp,
-             arith::RemSIOp>(op))
+             arith::RemSIOp, arith::AndIOp, arith::ShRUIOp>(op))
       return unknown;
     SmallVector<ConstantIntRanges, 2> operands;
     for (Value input : op->getOperands())
@@ -156,6 +171,11 @@ struct Ranges {
       return intrange::inferSub(operands);
     if (isa<arith::MulIOp>(op))
       return intrange::inferMul(operands);
+    if (isa<arith::AndIOp>(op))
+      return intrange::inferAnd(operands);
+    if (isa<arith::ShRUIOp>(op))
+      return operands[1].umax().ult(32) ? intrange::inferShrU(operands)
+                                        : unknown;
     if (!operands[1].smin().isStrictlyPositive())
       return unknown;
     if (isa<arith::DivSIOp>(op))
@@ -170,8 +190,9 @@ bool hasStableUses(Value value) {
   return stable(value, seen, 0);
 }
 
-bool fitsSignedInterval(Value value, int32_t lower, int32_t upper) {
-  auto range = Ranges().lookup(value);
+bool fitsSignedInterval(Value value, int32_t lower, int32_t upper,
+                        ArrayRef<int32_t> grid) {
+  auto range = Ranges(grid).lookup(value);
   return range.smin().getSExtValue() >= lower &&
          range.smax().getSExtValue() <= upper;
 }

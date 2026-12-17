@@ -18,8 +18,8 @@ BINARY |= SIGNED_DIV
 ARITY = {**dict.fromkeys(BINARY | {"eq", "ule"}, 2),
          **dict.fromkeys(("arith.trunci", "arith.extui", "tt.splat", "tt.histogram", "sum", "reshape?",
                           "tt.trans", "tt.broadcast", "chain"), 1),
-         "arith.select": 3, "tt.make_range": 0}
-GROUPS = {"width", "count", "dot", "optional"}
+         "arith.select": 3, "tt.make_range": 0, "log2": 1}
+GROUPS = {"width", "count", "dot", "optional", "coordinate"}
 MAX_NODES = 64
 DEFAULT = Path(__file__).resolve().parents[1] / "lib/TritonToGraph/ComputeRules"
 
@@ -52,8 +52,11 @@ def evaluate(op, args, index):
     y = vals[1]
     require(x.size() == y.size(), "binary type mismatch")
     if op in SIGNED_DIV:
-        # Positive immediate divisors exclude division by zero and MIN/-1.
-        return (x / y if op == "arith.divsi" else z3.SRem(x, y)), ok
+        # Positive defined divisors exclude immediate UB. Signed remainder
+        # uses the quotient rounded toward zero, including negative inputs.
+        if op == "arith.divsi":
+            return x / y, ok
+        return (z3.SRem(x, y) if z3.is_bv_value(y) else x - (x / y) * y), ok
     if op in ("eq", "ule"):
         pred = x == y if op == "eq" else z3.ULE(x, y)
         return z3.If(pred, z3.BitVecVal(1, 1), z3.BitVecVal(0, 1)), ok
@@ -130,13 +133,19 @@ def check_linear(expr):
 
 
 def compile_rule(rule, width):
-    require(not set(rule) - {"id", "origin", "group", "inputs", "lhs", "rhs", "widths", "ranges", "defined"}, "unknown rule field")
+    require(not set(rule) - {"id", "origin", "group", "inputs", "lhs", "rhs", "widths", "ranges", "defined", "magnitude_lt"}, "unknown rule field")
     group = rule.get("group", "optional")
     require(isinstance(group, str) and group in GROUPS and type(width) is int and width in (32, 64),
             "invalid group or width")
     inputs = rule["inputs"]
     require(isinstance(inputs, dict) and 1 <= len(inputs) <= 16 and
             all(isinstance(kind, str) for kind in inputs.values()), "invalid inputs")
+    coordinate = group == "coordinate"
+    require(not coordinate or width == 32, "coordinates require i32")
+    magnitude = rule.get("magnitude_lt", {})
+    require(isinstance(magnitude, dict) and all(
+        coordinate and inputs.get(x) == "int" and isinstance(d, str) and inputs.get(d) in ("positive", "power2")
+        for x, d in magnitude.items()), "invalid magnitude guard")
     lhs, rhs = rule["lhs"], rule["rhs"]
     require(isinstance(lhs, list) and lhs and lhs != rhs, "expected nontrivial operation root")
     nodes, bound, constraints = [], {}, []
@@ -152,6 +161,7 @@ def compile_rule(rule, width):
             len(defined) == len(set(defined)), "unknown or duplicate defined guard")
     shape = "tt.trans" in left_ops
     domains = {}
+    require(not set(magnitude).intersection(ranges), "overlapping range guards")
     if shape:
         require(group in ("optional", "dot"), "layout group mismatch")
     if group == "count":
@@ -166,25 +176,35 @@ def compile_rule(rule, width):
     if group == "dot":
         require(left_ops == ["chain", "tt.trans"] and right_ops == ["tt.trans", "chain"],
                 "must shorten the chain at dot")
-    variables = {}
+    variables, shifts = {}, {}
     for i, (name, kind) in enumerate(inputs.items()):
         require(re.fullmatch(r"[a-zA-Z_]\w*", name), "invalid variable")
-        require(kind in ("bool", "int", "tensor", "scalar", "u32", "mask32", "shift32"), "unknown input type")
+        require(kind in ("bool", "int", "tensor", "scalar", "u32", "mask32", "shift32", "positive", "power2"), "unknown input type")
         require(kind != "tensor" or shape, "untyped integer")
         require(kind not in ("u32", "mask32", "shift32") or width == 64, "guard needs i64")
         w = 1 if kind == "bool" else width
         x, d = z3.BitVec(f"x{i}", w), z3.Bool(f"d{i}")
         if kind in ("u32", "mask32", "shift32"):
             constraints.append(z3.ULE(x, 31 if kind == "shift32" else 0xffffffff))
+        if kind in ("positive", "power2"):
+            require(coordinate, "constant binding requires coordinate group")
+            constraints.extend([d, x > 0])
+            if kind == "power2":
+                shift = shifts[name] = z3.BitVec(f"shift{i}", width)
+                constraints.extend([z3.ULT(shift, width - 1), x == 1 << shift])
         if name in defined:
             constraints.append(d)
         if name in ranges:
             bounds = ranges[name]
-            require(group == "optional" and kind in ("int", "scalar") and width == 32 and
+            require(group in ("optional", "coordinate") and kind in ("int", "scalar") and width == 32 and
                     isinstance(bounds, list) and len(bounds) == 2 and all(type(v) is int for v in bounds)
                     and -(1 << 31) <= bounds[0] <= bounds[1] < (1 << 31), "invalid signed interval")
             constraints.extend([x >= bounds[0], x <= bounds[1]])
         variables[name] = x, d
+
+    for name, divisor in magnitude.items():
+        x, d = variables[name][0], variables[divisor][0]
+        constraints.extend([x > -d, x < d])
 
     def visit(expr, matching, depth=0):
         require(depth <= 16 and len(nodes) < MAX_NODES, "rule budget exceeded")
@@ -208,7 +228,13 @@ def compile_rule(rule, width):
             require(isinstance(expr, list), "invalid expression")
             op, *children = expr
             if op in SIGNED_DIV:
-                require(type(children[1]) is int and children[1] > 0, "positive immediate divisor required")
+                divisor = children[1]
+                require((type(divisor) is int and divisor > 0) or
+                        (isinstance(divisor, str) and inputs.get(divisor) in ("positive", "power2")),
+                        "positive immediate divisor required")
+            if op == "log2":
+                require(not matching and isinstance(children[0], str) and children[0] in shifts,
+                        "log2 requires a captured power of two")
             require(op not in ("tt.histogram", "sum", "reshape?", "tt.make_range") or group == "count",
                     "missing target semantics")
             require(matching or op not in ("sum", "reshape?", "tt.make_range"), "match-only operation")
@@ -218,7 +244,10 @@ def compile_rule(rule, width):
             args, attr = [n for n, _ in terms], 0
             kind = domain(op, [domains[i] for i in args])
             require(not (op in SIGNED_DIV and shape), "ordered division needs scalar proof")
-            value = None if shape else evaluate(op, [v for _, v in terms], bin_id)
+            if op == "log2":
+                value = shifts[children[0]], z3.BoolVal(True)
+            else:
+                value = None if shape else evaluate(op, [v for _, v in terms], bin_id)
             if group == "width" and not matching and kind == "lane" and op in BINARY | {"eq", "arith.select"}:
                 require(terms[-1][1][0].size() < 64, "wide calculation on replacement side")
         bits = (0 if group == "dot" else width) if shape else value[0].size()
@@ -265,7 +294,11 @@ def compile_rule(rule, width):
     for name, i in bound.items():
         repeated = max(count(lhs, name), count(rhs, name)) > 1
         flags = int(repeated) | (2 if name in ranges else 0) | (4 if name in defined else 0)
-        nodes[i] = (*nodes[i][:3], *ranges.get(name, [0, 0]), flags)
+        bounds = ranges.get(name, [0, 0])
+        if name in magnitude:
+            bounds = [bound[magnitude[name]], 0]
+            flags |= 8
+        nodes[i] = (*nodes[i][:3], *bounds, flags)
     return group, left, right, nodes
 
 

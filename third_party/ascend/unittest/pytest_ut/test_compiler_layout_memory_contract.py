@@ -1362,10 +1362,10 @@ def test_compute_rule_mask_cache_key(compiler_module):
     default = options(arch="Ascend910B1")
     assert default.compute_rule_mask == 3
     assert "compute_rule_mask" not in compiler_module._graph_optimize_kwargs(default)
-    for mask in [0, 1, 2, 4, 7]:
+    for mask in [0, 1, 2, 4, 7, 8, 11, 15]:
         changed = options(arch="Ascend910B1", compute_rule_mask=mask)
         assert compiler_module._graph_optimize_kwargs(changed)["compute_rule_mask"] == mask
         assert default.hash() != changed.hash()
-    for mask in [-1, 8, True, 2.0]:
+    for mask in [-1, 16, True, 2.0]:
         with pytest.raises(ValueError, match="compute_rule_mask"):
             options(arch="Ascend910B1", compute_rule_mask=mask)

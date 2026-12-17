@@ -371,6 +371,9 @@ def _graph_optimize_kwargs(opt):
     }
     if getattr(opt, "compute_rule_mask", 3) != 3:
         kwargs["compute_rule_mask"] = opt.compute_rule_mask
+    launch = getattr(opt, "compute_rule_launch", None)
+    if launch is not None and opt.compute_rule_mask & 8 and getattr(opt, "block_batching_factor", 1) == 1:
+        kwargs["compute_rule_grid"] = launch[:3]
     rule_mask = getattr(opt, "rule_mask", DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK)
     if rule_mask != DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK:
         kwargs["rule_mask"] = rule_mask
@@ -403,6 +406,9 @@ def make_tla_ttir(mod, metadata, opt):
 def make_ttir(mod, metadata, opt):
     if "hash" not in metadata:
         metadata["hash"] = hashlib.sha256(f"{mod}-{metadata}".encode()).hexdigest()
+    launch = getattr(opt, "compute_rule_launch", None)
+    if launch is not None and opt.enable_graph_optimize:
+        ascend.passes.ttir.bind_compute_inputs(mod, launch[3:])
     # the same optimize pass for triton-ir as all other backends
     pm = ir.pass_manager(mod.context)
     pm.enable_debug()
@@ -1533,6 +1539,7 @@ class NPUOptions:
     arch: InitVar[str] = ""
     rule_mask: InitVar[int] = DEFAULT_GRAPH_OPTIMIZATION_RULE_MASK
     compute_rule_mask: int = 3
+    compute_rule_launch: Optional[tuple] = None
     # This becomes compiler metadata, so its name must also be valid for the
     # namedtuple constructed by CompiledKernel on Python 3.10.
     target_arch: str = field(init=False, repr=False)
@@ -1703,8 +1710,11 @@ class NPUOptions:
     use_bytecode: bool = field(default=False, init=False)
 
     def __post_init__(self, arch, rule_mask):
-        if type(self.compute_rule_mask) is not int or not 0 <= self.compute_rule_mask <= 7:
-            raise ValueError("compute_rule_mask must be an integer in [0, 7]")
+        if type(self.compute_rule_mask) is not int or not 0 <= self.compute_rule_mask <= 15:
+            raise ValueError("compute_rule_mask must be an integer in [0, 15]")
+        if self.compute_rule_launch is not None:
+            from .compute_rules import validate_launch
+            object.__setattr__(self, "compute_rule_launch", validate_launch(self.compute_rule_launch))
         BatchRequest(1 if self.block_batching_factor == "auto" else self.block_batching_factor,
                      self.block_batching_axis)
         if self.block_batching_grid is not None:
